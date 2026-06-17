@@ -1,0 +1,84 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // 1. User Profile Rules
+    match /users/{userId} {
+      function isValidUserProfile(data) {
+        return data.keys().hasAll(['userId', 'updatedAt']) &&
+               data.userId == request.auth.uid &&
+               data.userId is string &&
+               data.updatedAt is timestamp;
+      }
+
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserProfile(incoming());
+      allow update: if isOwner(userId) && isValidUserProfile(incoming()) && (
+        incoming().diff(existing()).affectedKeys().hasOnly(['brandName', 'productType', 'targetMarket', 'visualStyle', 'updatedAt'])
+      );
+    }
+
+    // 2. Session Rules
+    match /sessions/{sessionId} {
+      function isValidSession(data) {
+        return data.keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
+               data.userId == request.auth.uid &&
+               data.userId is string &&
+               data.createdAt is timestamp &&
+               data.updatedAt is timestamp;
+      }
+
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidSession(incoming());
+      allow update: if isSignedIn() && existing().userId == request.auth.uid && isValidSession(incoming()) && (
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'updatedAt'])
+      );
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      // 3. Messages Rules
+      match /messages/{messageId} {
+        function isValidMessage(data) {
+          return data.keys().hasAll(['role', 'content', 'timestamp']) &&
+                 data.role in ['user', 'assistant'] &&
+                 data.content is string && data.content.size() <= 10000 &&
+                 data.timestamp == request.time;
+        }
+
+        // We check parent session to ensure ownership
+        function canAccessSession() {
+          return get(/databases/$(database)/documents/sessions/$(sessionId)).data.userId == request.auth.uid;
+        }
+
+        allow list: if isSignedIn() && canAccessSession();
+        allow get: if isSignedIn() && canAccessSession();
+        allow create: if isSignedIn() && canAccessSession() && isValidMessage(incoming());
+      }
+    }
+  }
+}
